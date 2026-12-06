@@ -38,3 +38,7 @@ create trigger vocabulary_words_updated_at
 -- RLS açık, hiçbir politika yok: anon/authenticated anahtarlar tabloya erişemez.
 -- Uygulama yalnızca sunucu tarafında service_role anahtarıyla bağlanır (RLS'i atlar).
 alter table public.vocabulary_words enable row level security;
+
+-- Yeni Supabase projelerinde tablolara API rolleri için otomatik yetki verilmez.
+-- Yalnızca service_role'e yetki veriyoruz; anon/authenticated erişemez.
+grant select, insert, update, delete on table public.vocabulary_words to service_role;

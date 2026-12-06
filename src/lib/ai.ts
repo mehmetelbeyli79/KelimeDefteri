@@ -1,7 +1,9 @@
 import "server-only";
 import type { AiProvider } from "./types";
 
-const GEMINI_DEFAULT_MODEL = "gemini-2.5-flash";
+/** Google'ın her zaman güncel Flash modeline yönlendirdiği takma ad. */
+const GEMINI_DEFAULT_MODEL = "gemini-flash-latest";
+const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-5";
 const AI_TIMEOUT_MS = 55_000;
 
@@ -42,32 +44,96 @@ export function parseJsonLoose(text: string): unknown {
   }
 }
 
+/** 404 sonrası Google'dan bulunan ve bu sunucu örneğinde hatırlanan model. */
+let discoveredGeminiModel: string | null = null;
+
+function versionOf(name: string): number[] {
+  return (name.match(/\d+(?:\.\d+)*/)?.[0] ?? "0").split(".").map(Number);
+}
+
+function compareVersionsDesc(a: string, b: string): number {
+  const va = versionOf(a);
+  const vb = versionOf(b);
+  for (let i = 0; i < Math.max(va.length, vb.length); i++) {
+    const diff = (vb[i] ?? 0) - (va[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** Anahtarın erişebildiği modeller arasından görsel + metin için en uygun Flash modelini seçer. */
+async function discoverGeminiModel(apiKey: string): Promise<string | null> {
+  const response = await fetch(`${GEMINI_BASE}/models?pageSize=1000`, {
+    headers: { "x-goog-api-key": apiKey },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    console.error("[gemini] model listesi alınamadı", response.status, (await response.text()).slice(0, 300));
+    return null;
+  }
+  const data = (await response.json()) as {
+    models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+  };
+  const names = (data.models ?? [])
+    .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
+    .map((m) => (m.name ?? "").replace(/^models\//, ""))
+    .filter(Boolean);
+
+  const excluded = /lite|live|tts|image|audio|embed|vision|thinking|exp|robotics|computer|native/i;
+  const stableFlash = names.filter((n) => /^gemini-\d+(\.\d+)*-flash$/.test(n)).sort(compareVersionsDesc);
+  const anyFlash = names
+    .filter((n) => /^gemini-.*flash/.test(n) && !excluded.test(n))
+    .sort(compareVersionsDesc);
+  const chosen = stableFlash[0] ?? anyFlash[0] ?? null;
+  console.info("[gemini] kullanılabilir model seçildi:", chosen);
+  return chosen;
+}
+
+async function requestGemini(model: string, apiKey: string, parts: Array<Record<string, unknown>>): Promise<Response> {
+  return fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
+    }),
+    signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+  });
+}
+
 async function callGemini(prompt: string, image?: InlineImage): Promise<string> {
-  const model = process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL;
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
+  let model = discoveredGeminiModel ?? (process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL);
   const parts: Array<Record<string, unknown>> = [];
   if (image) parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
   parts.push({ text: prompt });
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": process.env.GEMINI_API_KEY!.trim(),
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
-      }),
-      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-    },
-  );
+  let response = await requestGemini(model, apiKey, parts);
+
+  // Model kaldırılmış / adı değişmişse: kullanılabilir modelleri sorup bir kez daha dene.
+  if (response.status === 404) {
+    console.error("[gemini] model bulunamadı:", model, (await response.text()).slice(0, 300));
+    const found = await discoverGeminiModel(apiKey);
+    if (!found || found === model) {
+      throw new AiError(
+        `Gemini modeli bulunamadı (${model}). Vercel'de GEMINI_MODEL değişkenine AI Studio'da listelenen güncel bir model adını yazın.`,
+      );
+    }
+    discoveredGeminiModel = found;
+    model = found;
+    response = await requestGemini(model, apiKey, parts);
+  }
 
   if (!response.ok) {
     const detail = await response.text();
-    console.error("[gemini]", response.status, detail.slice(0, 500));
-    throw new AiError(`Gemini isteği başarısız oldu (${response.status}).`);
+    console.error("[gemini]", model, response.status, detail.slice(0, 500));
+    if (response.status === 429) {
+      throw new AiError("Gemini ücretsiz kullanım sınırına ulaşıldı. Biraz bekleyip tekrar deneyin.");
+    }
+    if (response.status === 400 || response.status === 403) {
+      throw new AiError(`Gemini isteği reddedildi (${response.status}). API anahtarını kontrol edin.`);
+    }
+    throw new AiError(`Gemini isteği başarısız oldu (${response.status}, model: ${model}).`);
   }
   const data = (await response.json()) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
