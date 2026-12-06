@@ -2,7 +2,8 @@
 
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { apiFetch, errorMessage } from "@/lib/apiClient";
-import { DEFAULT_UNIT, type ExtractResponse, type VocabularyWord } from "@/lib/types";
+import { EXTERNAL_AI_PROMPT, parseWordText } from "@/lib/importText";
+import { DEFAULT_UNIT, type ExtractResponse, type ExtractedWord, type VocabularyWord } from "@/lib/types";
 import type { WordActions } from "./AppShell";
 import { SpeakButtons } from "./SpeakButtons";
 import { useToast } from "./Toast";
@@ -69,6 +70,9 @@ export function Scanner({
   const [rows, setRows] = useState<PreviewRow[]>([]);
   const [unit, setUnit] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [skipped, setSkipped] = useState<string[]>([]);
 
   const existing = useMemo(() => new Set(words.map((w) => w.english.trim().toLowerCase())), [words]);
   const units = useMemo(() => [...new Set(words.map((w) => w.unit))].sort(), [words]);
@@ -90,6 +94,41 @@ export function Scanner({
     }
   };
 
+  const toRow = (w: ExtractedWord): PreviewRow => ({
+    key: newKey(),
+    selected: !existing.has(w.english.toLowerCase()),
+    english: w.english,
+    turkish: w.turkish,
+    example_sentence: w.example_sentence ?? "",
+    example_translation: w.example_translation ?? "",
+  });
+
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(EXTERNAL_AI_PROMPT);
+      notify("Komut kopyalandı! Fotoğrafla birlikte yapay zeka uygulamasına yapıştır.", "success");
+    } catch {
+      notify("Otomatik kopyalanamadı; aşağıdaki komutu elle seçip kopyala.", "warning");
+    }
+  };
+
+  /** Yapıştırılan metni önizleme tablosuna ekler (önceki satırlar korunur). */
+  const importText = () => {
+    const result = parseWordText(pasteText);
+    setSkipped(result.skipped);
+    if (result.words.length === 0) {
+      notify("Metinde kelime bulunamadı. Her satır “english | türkçe” biçiminde olmalı.", "warning");
+      return;
+    }
+    const known = new Set(rows.map((r) => r.english.trim().toLowerCase()));
+    const fresh = result.words.filter((w) => !known.has(w.english.toLowerCase()));
+    setRows((list) => [...list, ...fresh.map(toRow)]);
+    if (result.unit && !unit) setUnit(result.unit);
+    setPasteText("");
+    setPasteOpen(false);
+    notify(`${fresh.length} kelime önizlemeye eklendi. Kontrol edip kaydet.`, "success");
+  };
+
   const extract = async () => {
     if (!image) return;
     setExtracting(true);
@@ -99,16 +138,7 @@ export function Scanner({
         method: "POST",
         body: { image },
       });
-      setRows(
-        result.words.map((w) => ({
-          key: newKey(),
-          selected: !existing.has(w.english.toLowerCase()),
-          english: w.english,
-          turkish: w.turkish,
-          example_sentence: w.example_sentence ?? "",
-          example_translation: w.example_translation ?? "",
-        })),
-      );
+      setRows(result.words.map(toRow));
       if (result.unit_hint && !unit) setUnit(result.unit_hint);
       setNotice(result.notice ?? null);
       if (result.words.length > 0) notify(`${result.words.length} kelime bulundu! Kontrol edip kaydet.`, "success");
@@ -150,6 +180,7 @@ export function Scanner({
       setRows([]);
       setImage(null);
       setNotice(null);
+      setSkipped([]);
       onSaved();
     } catch (error) {
       notify("Kaydedilemedi: " + errorMessage(error), "error");
@@ -163,7 +194,7 @@ export function Scanner({
       <SectionTitle
         icon="📷"
         title="Akıllı Tarayıcı"
-        subtitle="Kitap sayfasının fotoğrafını çek; kelimeleri ve örnek cümleleri senin için çıkaralım."
+        subtitle="Kitap sayfasının fotoğrafını çek ya da başka bir yapay zekadan aldığın listeyi yapıştır."
       />
 
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} />
@@ -176,7 +207,70 @@ export function Scanner({
         <Button size="lg" variant="secondary" onClick={() => galleryRef.current?.click()}>
           🖼️ Galeriden Seç
         </Button>
+        <Button
+          size="lg"
+          variant={pasteOpen ? "primary" : "secondary"}
+          className="sm:col-span-2"
+          onClick={() => setPasteOpen((open) => !open)}
+        >
+          📋 Metin Yapıştır (ChatGPT, Gemini, Excel…)
+        </Button>
       </div>
+
+      {pasteOpen && (
+        <div className="mt-4 space-y-3 rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200">
+          <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600">
+            <li>
+              <b>Komutu kopyala</b> ve fotoğraf(lar)la birlikte ChatGPT, Gemini veya Claude uygulamasına yapıştır.
+            </li>
+            <li>Gelen cevabın tamamını kopyala.</li>
+            <li>
+              Aşağıya yapıştırıp <b>Önizlemeye Aktar</b> de. Excel tablosu veya “apple - elma” gibi listeler de olur.
+            </li>
+          </ol>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="success" onClick={copyPrompt}>
+              📄 Komutu Kopyala
+            </Button>
+            <details className="w-full text-sm text-slate-500">
+              <summary className="cursor-pointer py-2 font-semibold">Komutu göster</summary>
+              <pre className="mt-1 whitespace-pre-wrap rounded-xl bg-white p-3 text-xs text-slate-600 ring-1 ring-slate-200">
+                {EXTERNAL_AI_PROMPT}
+              </pre>
+            </details>
+          </div>
+          <textarea
+            className={cx(inputClass, "min-h-48 resize-y py-3 font-mono text-sm")}
+            value={pasteText}
+            onChange={(e) => setPasteText(e.target.value)}
+            placeholder={[
+              "Ünite: Unit 3: Games and Hobbies",
+              "chess | satranç | My brother plays chess. | Ağabeyim satranç oynar.",
+              "puzzle | yapboz",
+            ].join("\n")}
+            spellCheck={false}
+            aria-label="Kelime listesini yapıştır"
+          />
+          <Button size="lg" className="w-full" onClick={importText} disabled={!pasteText.trim()}>
+            ⬇️ Önizlemeye Aktar
+          </Button>
+        </div>
+      )}
+
+      {skipped.length > 0 && (
+        <details className="mt-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-800 ring-1 ring-amber-200">
+          <summary className="cursor-pointer font-semibold">
+            ⚠️ {skipped.length} satır anlaşılamadı (gerekirse “Satır ekle” ile elle gir)
+          </summary>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            {skipped.slice(0, 30).map((line, i) => (
+              <li key={i} className="break-all">
+                {line}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       {image && (
         <div className="mt-4 grid gap-4 sm:grid-cols-[200px_1fr] sm:items-center">
