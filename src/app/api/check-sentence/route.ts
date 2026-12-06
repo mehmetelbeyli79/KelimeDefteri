@@ -67,14 +67,15 @@ export async function POST(request: Request) {
   if (provider === "demo") return NextResponse.json(demoFeedback(word, sentence));
 
   try {
-    const raw = (await generateJson(provider, buildPrompt(word, meaning, sentence), undefined, 25_000)) as Record<string, unknown> | null;
+    const ai = await generateJson(buildPrompt(word, meaning, sentence), undefined, 25_000);
+    const raw = ai.data as Record<string, unknown> | null;
     const corrected = cleanText(raw?.corrected, 300);
     const result: SentenceFeedback = {
       is_correct: raw?.is_correct === true,
       uses_word: raw?.uses_word === true,
       feedback: cleanText(raw?.feedback, 500) || "Cümleni değerlendirdim, devam et! 🌟",
       corrected: corrected && corrected !== sentence ? corrected : null,
-      provider,
+      provider: ai.provider,
     };
     return NextResponse.json(result);
   } catch (error) {

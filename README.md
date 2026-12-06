@@ -1,7 +1,7 @@
 # 📒 Hafıza Defteri
 
 5. sınıf öğrencileri için İngilizce kelime ezberleme, telaffuz ve cümle içinde kullanma uygulaması.
-Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Supabase · Gemini / Claude Vision
+Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Supabase · Groq / Gemini / Claude Vision
 
 ## Özellikler
 
@@ -41,7 +41,7 @@ Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Supabase · Gemini / 
 │   └── lib/
 │       ├── supabaseAdmin.ts        # Yalnızca sunucu (service_role)
 │       ├── server.ts               # PIN kontrolü, hata yardımcıları
-│       ├── ai.ts                   # Gemini / Claude çağrıları
+│       ├── ai.ts                   # Groq / Gemini / Claude çağrıları, yedekleme zinciri
 │       ├── learning.ts             # Levenshtein, aralıklı tekrar, mezuniyet
 │       ├── wordStore.ts            # Supabase (API) veya localStorage deposu
 │       └── types.ts, validation.ts, speech.ts, apiClient.ts, demoWords.ts
@@ -59,20 +59,29 @@ npm run dev                  # http://localhost:3000
 
 1. Supabase'de yeni proje açın.
 2. **SQL Editor**'de [`supabase/schema.sql`](supabase/schema.sql) dosyasını çalıştırın.
-3. **Project Settings → API** sayfasından `Project URL` ve `service_role` anahtarını `.env.local` dosyasına yazın.
+3. **Project Settings → API Keys** sayfasından `Project URL` ve `secret` / `service_role` anahtarını `.env.local` dosyasına yazın.
 
 `SUPABASE_URL` tanımlı değilse uygulama otomatik olarak **yerel modda** (tarayıcı `localStorage`) çalışır ve üstte uyarı gösterir.
 
 ### Yapay zeka
 
-`GEMINI_API_KEY` veya `ANTHROPIC_API_KEY` değerlerinden birini girin. İkisi de varsa Gemini kullanılır (`AI_PROVIDER=claude` ile değiştirilebilir).
-Model adları `GEMINI_MODEL` ve `ANTHROPIC_MODEL` ile değiştirilebilir. Anahtar yoksa tarama örnek kelimeler döndürür, cümle kontrolü basit kurallarla yapılır.
+`GROQ_API_KEY`, `GEMINI_API_KEY` veya `ANTHROPIC_API_KEY` değerlerinden en az birini girin.
+Birden fazlası tanımlıysa sırayla denenir (**Groq → Gemini → Claude**); biri yoğunsa ya da hata verirse
+uygulama otomatik olarak bir sonrakine geçer. İlk denenecek sağlayıcı `AI_PROVIDER` ile değiştirilebilir.
+
+- **Groq**: [console.groq.com/keys](https://console.groq.com/keys) adresinden ücretsiz anahtar. Model `GROQ_MODEL`
+  ile seçilebilir; boşsa görsel destekli modeller sırayla denenir.
+- **Gemini**: [aistudio.google.com](https://aistudio.google.com) adresinden ücretsiz anahtar. Model bulunamazsa
+  ya da yoğunsa erişilebilir Flash modelleri otomatik denenir (`GEMINI_MODEL` ile sabitlenebilir).
+- **Claude**: `ANTHROPIC_API_KEY` (ücretli), model `ANTHROPIC_MODEL`.
+
+Anahtar yoksa tarama örnek kelimeler döndürür, cümle kontrolü basit kurallarla yapılır.
 
 ## Vercel'e yayınlama
 
 1. Projeyi GitHub'a gönderin.
 2. Vercel'de **Add New → Project** ile depoyu içe aktarın (framework otomatik algılanır).
-3. **Environment Variables** bölümüne `APP_ACCESS_PIN`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` ve bir yapay zeka anahtarı ekleyin.
+3. **Environment Variables** bölümüne `APP_ACCESS_PIN`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` ve en az bir yapay zeka anahtarı (`GROQ_API_KEY` / `GEMINI_API_KEY`) ekleyin.
 4. Deploy edin.
 
 > ⚠️ Production ortamında `APP_ACCESS_PIN` tanımlı değilse tüm API istekleri reddedilir.

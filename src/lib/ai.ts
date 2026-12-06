@@ -5,6 +5,14 @@ import type { AiProvider } from "./types";
 const GEMINI_DEFAULT_MODEL = "gemini-flash-latest";
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-5";
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+/** Groq'taki görsel destekli modeller (ilk çalışan kullanılır; GROQ_MODEL en başa eklenir). */
+const GROQ_VISION_MODELS = [
+  "qwen/qwen3.8-27b",
+  "qwen/qwen3.6-27b",
+  "meta-llama/llama-4-maverick-17b-128e-instruct",
+  "meta-llama/llama-4-scout-17b-16e-instruct",
+];
 /** Bir yapay zeka işleminin (tekrar denemeler dahil) varsayılan toplam süresi. */
 const AI_TIMEOUT_MS = 50_000;
 
@@ -14,22 +22,32 @@ export interface InlineImage {
   data: string;
 }
 
-export function getAiProvider(): AiProvider {
-  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const hasClaude = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+type RealProvider = Exclude<AiProvider, "demo">;
+
+/** Anahtarı tanımlı sağlayıcılar, denenecek sırayla (AI_PROVIDER en başa alınır). */
+export function getAiProviders(): RealProvider[] {
+  const available: RealProvider[] = [];
+  if (process.env.GROQ_API_KEY?.trim()) available.push("groq");
+  if (process.env.GEMINI_API_KEY?.trim()) available.push("gemini");
+  if (process.env.ANTHROPIC_API_KEY?.trim()) available.push("claude");
   const preferred = process.env.AI_PROVIDER?.trim().toLowerCase();
-  if (preferred === "claude" && hasClaude) return "claude";
-  if (preferred === "gemini" && hasGemini) return "gemini";
-  if (hasGemini) return "gemini";
-  if (hasClaude) return "claude";
-  return "demo";
+  const index = available.findIndex((p) => p === preferred);
+  if (index > 0) available.unshift(...available.splice(index, 1));
+  return available;
+}
+
+export function getAiProvider(): AiProvider {
+  return getAiProviders()[0] ?? "demo";
 }
 
 export class AiError extends Error {}
 
 /** Modelin metin yanıtından JSON'u güvenle ayıklar (kod blokları vb. temizlenir). */
 export function parseJsonLoose(text: string): unknown {
-  const cleaned = text.replace(/```(?:json)?/gi, "").trim();
+  const cleaned = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/```(?:json)?/gi, "")
+    .trim();
   try {
     return JSON.parse(cleaned);
   } catch {
@@ -192,6 +210,88 @@ async function callGemini(prompt: string, image: InlineImage | undefined, deadli
   throw geminiFailure(lastStatus, lastModel);
 }
 
+/* ------------------------------------------------------------------ */
+/* Groq (OpenAI uyumlu)                                                */
+/* ------------------------------------------------------------------ */
+
+let lastWorkingGroqModel: string | null = null;
+
+/** Hata metni modelin kaldırıldığını / bulunmadığını / görseli desteklemediğini söylüyor mu? */
+function isGroqModelProblem(status: number, body: string): boolean {
+  if (status === 404) return true;
+  return status === 400 && /model|decommission|not supported|does not support|image/i.test(body);
+}
+
+async function callGroq(prompt: string, image: InlineImage | undefined, deadline: number): Promise<string> {
+  const apiKey = process.env.GROQ_API_KEY!.trim();
+  const configured = process.env.GROQ_MODEL?.trim();
+  const candidates = [
+    ...new Set([lastWorkingGroqModel, configured, ...GROQ_VISION_MODELS].filter((m): m is string => Boolean(m))),
+  ];
+
+  const content: Array<Record<string, unknown>> = [{ type: "text", text: prompt }];
+  if (image) content.push({ type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } });
+
+  let lastStatus = 0;
+  let lastModel = candidates[0];
+  let retried = false;
+
+  for (let i = 0; i < candidates.length; ) {
+    const model = candidates[i];
+    const remaining = deadline - Date.now();
+    if (remaining < 3_000) break;
+    lastModel = model;
+
+    const response = await fetch(GROQ_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_completion_tokens: 4096,
+        messages: [{ role: "user", content }],
+      }),
+      signal: AbortSignal.timeout(remaining),
+    });
+
+    if (response.ok) {
+      const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
+      const text = data.choices?.[0]?.message?.content ?? "";
+      if (!text) throw new AiError("Groq boş yanıt döndürdü.");
+      lastWorkingGroqModel = model;
+      return text;
+    }
+
+    lastStatus = response.status;
+    const body = (await response.text()).slice(0, 500);
+    console.error("[groq]", model, response.status, body);
+
+    if (response.status === 401 || response.status === 403) {
+      throw new AiError(`Groq isteği reddedildi (${response.status}). GROQ_API_KEY değerini kontrol edin.`);
+    }
+    if (isGroqModelProblem(response.status, body)) {
+      if (lastWorkingGroqModel === model) lastWorkingGroqModel = null;
+      i++;
+      continue;
+    }
+    if ([429, 500, 502, 503, 504].includes(response.status) && !retried) {
+      retried = true;
+      await sleep(1_500);
+      continue;
+    }
+    if ([429, 500, 502, 503, 504].includes(response.status)) {
+      i++;
+      continue;
+    }
+    break;
+  }
+
+  if (lastStatus === 429) throw new AiError("Groq ücretsiz kullanım sınırına ulaşıldı. Birkaç dakika bekleyip tekrar deneyin.");
+  if (lastStatus >= 500) throw new AiError("Groq şu anda yanıt veremiyor. Birkaç dakika sonra tekrar deneyin.");
+  if (lastStatus === 0) throw new AiError("Groq zamanında yanıt vermedi.");
+  throw new AiError(`Groq isteği başarısız oldu (${lastStatus}, model: ${lastModel}). Vercel'de GROQ_MODEL ile güncel bir görsel model adı verin.`);
+}
+
 async function callClaude(prompt: string, image: InlineImage | undefined, deadline: number): Promise<string> {
   const model = process.env.ANTHROPIC_MODEL?.trim() || CLAUDE_DEFAULT_MODEL;
   const content: Array<Record<string, unknown>> = [];
@@ -239,24 +339,51 @@ async function callClaude(prompt: string, image: InlineImage | undefined, deadli
   return text;
 }
 
-/** Seçili sağlayıcıya istem gönderir ve JSON yanıtı döndürür. */
-export async function generateJson(
-  provider: Exclude<AiProvider, "demo">,
-  prompt: string,
-  image?: InlineImage,
-  budgetMs: number = AI_TIMEOUT_MS,
-): Promise<unknown> {
-  const deadline = Date.now() + budgetMs;
-  try {
-    const text =
-      provider === "gemini" ? await callGemini(prompt, image, deadline) : await callClaude(prompt, image, deadline);
-    return parseJsonLoose(text);
-  } catch (error) {
-    if (error instanceof AiError) throw error;
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new AiError("Yapay zeka zamanında yanıt vermedi. Lütfen tekrar deneyin.");
-    }
-    console.error("[ai]", error);
-    throw new AiError("Yapay zeka servisine ulaşılamadı.");
+const CALLERS: Record<RealProvider, (prompt: string, image: InlineImage | undefined, deadline: number) => Promise<string>> = {
+  groq: callGroq,
+  gemini: callGemini,
+  claude: callClaude,
+};
+
+function toAiError(error: unknown, provider: RealProvider): AiError {
+  if (error instanceof AiError) return error;
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return new AiError("Yapay zeka zamanında yanıt vermedi. Lütfen tekrar deneyin.");
   }
+  console.error(`[ai:${provider}]`, error);
+  return new AiError("Yapay zeka servisine ulaşılamadı.");
+}
+
+export interface AiResult {
+  data: unknown;
+  provider: RealProvider;
+}
+
+/**
+ * İstemi anahtarı tanımlı sağlayıcılara sırayla gönderir (Groq → Gemini → Claude);
+ * biri yoğun / hatalıysa süre kaldıkça bir sonrakine geçer. JSON yanıtı döndürür.
+ */
+export async function generateJson(prompt: string, image?: InlineImage, budgetMs: number = AI_TIMEOUT_MS): Promise<AiResult> {
+  const providers = getAiProviders();
+  if (providers.length === 0) throw new AiError("Yapay zeka anahtarı tanımlı değil.");
+  const deadline = Date.now() + budgetMs;
+  const errors: string[] = [];
+
+  for (let i = 0; i < providers.length; i++) {
+    const provider = providers[i];
+    const remaining = deadline - Date.now();
+    if (remaining < 4_000) break;
+    // Son sağlayıcı değilse kalan sürenin bir kısmını sonrakilere bırak.
+    const providerDeadline = i === providers.length - 1 ? deadline : Date.now() + Math.round(remaining * 0.6);
+    try {
+      const text = await CALLERS[provider](prompt, image, providerDeadline);
+      return { data: parseJsonLoose(text), provider };
+    } catch (error) {
+      const aiError = toAiError(error, provider);
+      console.error(`[ai] ${provider} başarısız:`, aiError.message);
+      errors.push(aiError.message);
+    }
+  }
+
+  throw new AiError(errors.length > 0 ? errors.join(" · ") : "Yapay zeka zamanında yanıt vermedi.");
 }

@@ -84,12 +84,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const raw = await generateJson(provider, EXTRACT_PROMPT, image);
-    const { words, unit } = normalizeResult(raw);
+    const ai = await generateJson(EXTRACT_PROMPT, image);
+    const { words, unit } = normalizeResult(ai.data);
     const result: ExtractResponse = {
       words,
       unit_hint: unit,
-      provider,
+      provider: ai.provider,
       notice: words.length === 0 ? "Bu sayfada kelime bulunamadı. Daha net bir fotoğraf deneyin." : undefined,
     };
     return NextResponse.json(result);

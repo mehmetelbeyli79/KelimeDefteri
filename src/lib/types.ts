@@ -69,7 +69,7 @@ export interface ExtractedWord {
   example_translation: string | null;
 }
 
-export type AiProvider = "gemini" | "claude" | "demo";
+export type AiProvider = "groq" | "gemini" | "claude" | "demo";
 
 export interface ExtractResponse {
   words: ExtractedWord[];
