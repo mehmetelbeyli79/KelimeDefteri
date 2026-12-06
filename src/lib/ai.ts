@@ -5,7 +5,8 @@ import type { AiProvider } from "./types";
 const GEMINI_DEFAULT_MODEL = "gemini-flash-latest";
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-5";
-const AI_TIMEOUT_MS = 55_000;
+/** Bir yapay zeka işleminin (tekrar denemeler dahil) varsayılan toplam süresi. */
+const AI_TIMEOUT_MS = 50_000;
 
 export interface InlineImage {
   mimeType: string;
@@ -44,8 +45,18 @@ export function parseJsonLoose(text: string): unknown {
   }
 }
 
-/** 404 sonrası Google'dan bulunan ve bu sunucu örneğinde hatırlanan model. */
-let discoveredGeminiModel: string | null = null;
+/** Aynı modelle kısa bekleyip tekrar denenecek geçici hatalar (yoğunluk vb.). */
+const RETRY_SAME_MODEL = new Set([500, 503, 504]);
+/** Başka bir Flash modeline geçilerek denenecek hatalar. */
+const TRY_OTHER_MODEL = new Set([404, 429, 500, 503, 504]);
+const MAX_GEMINI_ATTEMPTS = 4;
+const MODEL_LIST_TTL_MS = 60 * 60 * 1000;
+
+/** Son başarılı model: aynı sunucu örneğindeki sonraki istekler doğrudan onu kullanır. */
+let lastWorkingGeminiModel: string | null = null;
+let modelListCache: { at: number; models: string[] } | null = null;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function versionOf(name: string): number[] {
   return (name.match(/\d+(?:\.\d+)*/)?.[0] ?? "0").split(".").map(Number);
@@ -61,35 +72,50 @@ function compareVersionsDesc(a: string, b: string): number {
   return 0;
 }
 
-/** Anahtarın erişebildiği modeller arasından görsel + metin için en uygun Flash modelini seçer. */
-async function discoverGeminiModel(apiKey: string): Promise<string | null> {
-  const response = await fetch(`${GEMINI_BASE}/models?pageSize=1000`, {
-    headers: { "x-goog-api-key": apiKey },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) {
-    console.error("[gemini] model listesi alınamadı", response.status, (await response.text()).slice(0, 300));
-    return null;
-  }
-  const data = (await response.json()) as {
-    models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
-  };
-  const names = (data.models ?? [])
-    .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-    .map((m) => (m.name ?? "").replace(/^models\//, ""))
-    .filter(Boolean);
+/**
+ * Anahtarın erişebildiği, görsel + metin için uygun Flash modellerini
+ * en güncelden eskiye sıralar (önce kararlı sürümler, sonra önizlemeler).
+ */
+async function rankedGeminiModels(apiKey: string): Promise<string[]> {
+  if (modelListCache && Date.now() - modelListCache.at < MODEL_LIST_TTL_MS) return modelListCache.models;
+  try {
+    const response = await fetch(`${GEMINI_BASE}/models?pageSize=1000`, {
+      headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      console.error("[gemini] model listesi alınamadı", response.status, (await response.text()).slice(0, 300));
+      return [];
+    }
+    const data = (await response.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const names = (data.models ?? [])
+      .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
+      .map((m) => (m.name ?? "").replace(/^models\//, ""))
+      .filter(Boolean);
 
-  const excluded = /lite|live|tts|image|audio|embed|vision|thinking|exp|robotics|computer|native/i;
-  const stableFlash = names.filter((n) => /^gemini-\d+(\.\d+)*-flash$/.test(n)).sort(compareVersionsDesc);
-  const anyFlash = names
-    .filter((n) => /^gemini-.*flash/.test(n) && !excluded.test(n))
-    .sort(compareVersionsDesc);
-  const chosen = stableFlash[0] ?? anyFlash[0] ?? null;
-  console.info("[gemini] kullanılabilir model seçildi:", chosen);
-  return chosen;
+    const excluded = /lite|live|tts|image|audio|embed|vision|thinking|exp|robotics|computer|native/i;
+    const stable = names.filter((n) => /^gemini-\d+(\.\d+)*-flash$/.test(n)).sort(compareVersionsDesc);
+    const others = names
+      .filter((n) => /^gemini-.*flash/.test(n) && !excluded.test(n) && !stable.includes(n))
+      .sort(compareVersionsDesc);
+    const models = [...stable, ...others];
+    modelListCache = { at: Date.now(), models };
+    console.info("[gemini] kullanılabilir modeller:", models.join(", "));
+    return models;
+  } catch (error) {
+    console.error("[gemini] model listesi alınamadı", error);
+    return [];
+  }
 }
 
-async function requestGemini(model: string, apiKey: string, parts: Array<Record<string, unknown>>): Promise<Response> {
+async function requestGemini(
+  model: string,
+  apiKey: string,
+  parts: Array<Record<string, unknown>>,
+  timeoutMs: number,
+): Promise<Response> {
   return fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
@@ -97,53 +123,76 @@ async function requestGemini(model: string, apiKey: string, parts: Array<Record<
       contents: [{ role: "user", parts }],
       generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
     }),
-    signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
-async function callGemini(prompt: string, image?: InlineImage): Promise<string> {
+function geminiFailure(status: number, model: string): AiError {
+  if (status === 404) {
+    return new AiError(
+      `Gemini modeli bulunamadı (${model}). Vercel'de GEMINI_MODEL değişkenine AI Studio'da listelenen güncel bir model adını yazın.`,
+    );
+  }
+  if (status === 429) return new AiError("Gemini ücretsiz kullanım sınırına ulaşıldı. Birkaç dakika bekleyip tekrar deneyin.");
+  if (status >= 500) return new AiError("Gemini şu anda çok yoğun. Birkaç dakika sonra tekrar deneyin.");
+  return new AiError(`Gemini isteği başarısız oldu (${status}, model: ${model}).`);
+}
+
+async function callGemini(prompt: string, image: InlineImage | undefined, deadline: number): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY!.trim();
-  let model = discoveredGeminiModel ?? (process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL);
   const parts: Array<Record<string, unknown>> = [];
   if (image) parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
   parts.push({ text: prompt });
 
-  let response = await requestGemini(model, apiKey, parts);
+  const tried = new Set<string>();
+  let model: string | null = lastWorkingGeminiModel ?? (process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL);
+  let lastStatus = 0;
+  let lastModel = model;
+  let retriedSameModel = false;
+  let fallbacks: string[] | null = null;
 
-  // Model kaldırılmış / adı değişmişse: kullanılabilir modelleri sorup bir kez daha dene.
-  if (response.status === 404) {
-    console.error("[gemini] model bulunamadı:", model, (await response.text()).slice(0, 300));
-    const found = await discoverGeminiModel(apiKey);
-    if (!found || found === model) {
-      throw new AiError(
-        `Gemini modeli bulunamadı (${model}). Vercel'de GEMINI_MODEL değişkenine AI Studio'da listelenen güncel bir model adını yazın.`,
-      );
-    }
-    discoveredGeminiModel = found;
-    model = found;
-    response = await requestGemini(model, apiKey, parts);
-  }
+  for (let attempt = 0; model && attempt < MAX_GEMINI_ATTEMPTS; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining < 4_000) break;
+    tried.add(model);
+    lastModel = model;
 
-  if (!response.ok) {
-    const detail = await response.text();
-    console.error("[gemini]", model, response.status, detail.slice(0, 500));
-    if (response.status === 429) {
-      throw new AiError("Gemini ücretsiz kullanım sınırına ulaşıldı. Biraz bekleyip tekrar deneyin.");
+    const response = await requestGemini(model, apiKey, parts, remaining);
+    if (response.ok) {
+      const data = (await response.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      if (!text) throw new AiError("Gemini boş yanıt döndürdü.");
+      lastWorkingGeminiModel = model;
+      return text;
     }
-    if (response.status === 400 || response.status === 403) {
+
+    lastStatus = response.status;
+    console.error("[gemini]", model, response.status, (await response.text()).slice(0, 500));
+
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
       throw new AiError(`Gemini isteği reddedildi (${response.status}). API anahtarını kontrol edin.`);
     }
-    throw new AiError(`Gemini isteği başarısız oldu (${response.status}, model: ${model}).`);
+    // Geçici yoğunluk: aynı modeli bir kez, kısa bir beklemeden sonra tekrar dene.
+    if (RETRY_SAME_MODEL.has(response.status) && !retriedSameModel) {
+      retriedSameModel = true;
+      await sleep(1_500);
+      continue;
+    }
+    if (!TRY_OTHER_MODEL.has(response.status)) break;
+
+    // Başka bir Flash modeline geç.
+    if (lastWorkingGeminiModel === model) lastWorkingGeminiModel = null;
+    fallbacks ??= await rankedGeminiModels(apiKey);
+    model = fallbacks.find((m) => !tried.has(m)) ?? null;
+    if (model) console.info("[gemini] yedek modele geçiliyor:", model);
   }
-  const data = (await response.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-  if (!text) throw new AiError("Gemini boş yanıt döndürdü.");
-  return text;
+
+  throw geminiFailure(lastStatus, lastModel);
 }
 
-async function callClaude(prompt: string, image?: InlineImage): Promise<string> {
+async function callClaude(prompt: string, image: InlineImage | undefined, deadline: number): Promise<string> {
   const model = process.env.ANTHROPIC_MODEL?.trim() || CLAUDE_DEFAULT_MODEL;
   const content: Array<Record<string, unknown>> = [];
   if (image) {
@@ -154,21 +203,30 @@ async function callClaude(prompt: string, image?: InlineImage): Promise<string> 
   }
   content.push({ type: "text", text: prompt });
 
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY!.trim(),
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 4096,
-      temperature: 0.2,
-      messages: [{ role: "user", content }],
-    }),
-    signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-  });
+  const send = () =>
+    fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_API_KEY!.trim(),
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        temperature: 0.2,
+        messages: [{ role: "user", content }],
+      }),
+      signal: AbortSignal.timeout(Math.max(1_000, deadline - Date.now())),
+    });
+
+  let response = await send();
+  // Geçici yoğunlukta (429/500/503/529) bir kez daha dene.
+  if ([429, 500, 503, 529].includes(response.status) && deadline - Date.now() > 10_000) {
+    console.error("[claude] geçici hata, tekrar deneniyor", response.status);
+    await sleep(1_500);
+    response = await send();
+  }
 
   if (!response.ok) {
     const detail = await response.text();
@@ -186,9 +244,12 @@ export async function generateJson(
   provider: Exclude<AiProvider, "demo">,
   prompt: string,
   image?: InlineImage,
+  budgetMs: number = AI_TIMEOUT_MS,
 ): Promise<unknown> {
+  const deadline = Date.now() + budgetMs;
   try {
-    const text = provider === "gemini" ? await callGemini(prompt, image) : await callClaude(prompt, image);
+    const text =
+      provider === "gemini" ? await callGemini(prompt, image, deadline) : await callClaude(prompt, image, deadline);
     return parseJsonLoose(text);
   } catch (error) {
     if (error instanceof AiError) throw error;

@@ -67,7 +67,7 @@ export async function POST(request: Request) {
   if (provider === "demo") return NextResponse.json(demoFeedback(word, sentence));
 
   try {
-    const raw = (await generateJson(provider, buildPrompt(word, meaning, sentence))) as Record<string, unknown> | null;
+    const raw = (await generateJson(provider, buildPrompt(word, meaning, sentence), undefined, 25_000)) as Record<string, unknown> | null;
     const corrected = cleanText(raw?.corrected, 300);
     const result: SentenceFeedback = {
       is_correct: raw?.is_correct === true,
