@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { STATUS_LABELS, WORD_STATUSES, type VocabularyWord, type WordStatus } from "@/lib/types";
 import type { WordActions } from "./AppShell";
 import { BackupPanel } from "./BackupPanel";
+import { LearningProgress } from "./LearningProgress";
 import { SpeakButtons } from "./SpeakButtons";
 import { useToast } from "./Toast";
 import { Button, Card, EmptyState, Field, SectionTitle, cx, inputClass } from "./ui";
@@ -149,13 +150,15 @@ function WordCard({ word, actions, onEdit }: { word: VocabularyWord; actions: Wo
 
       <div className="flex flex-wrap gap-2 text-xs font-bold">
         <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">📘 {word.unit}</span>
-        <span className={cx("rounded-full px-3 py-1", STATUS_STYLES[word.status])}>{STATUS_LABELS[word.status]}</span>
+        {word.status !== "mastered" && (
+          <span className={cx("rounded-full px-3 py-1", STATUS_STYLES[word.status])}>{STATUS_LABELS[word.status]}</span>
+        )}
         {word.mistake_count > 0 && (
           <span className="rounded-full bg-rose-100 px-3 py-1 text-rose-700">❌ {word.mistake_count} hata</span>
         )}
-        {word.consecutive_correct > 0 && (
-          <span className="rounded-full bg-emerald-50 px-3 py-1 text-emerald-700">🔥 {word.consecutive_correct} seri</span>
-        )}
+        <span className="ml-auto">
+          <LearningProgress word={word} size="sm" showLabel={false} />
+        </span>
       </div>
 
       {word.example_sentence && (

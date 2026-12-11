@@ -50,8 +50,13 @@ export type WordPatch = Partial<
 
 export interface AnswerInput {
   correct: boolean;
-  /** Hata Defteri kurtarma sınavından mı geliyor? */
+  /** Hata Defteri kurtarma sınavından mı geliyor? (yalnızca bilgi amaçlı) */
   rescue?: boolean;
+  /**
+   * Öğrencinin kendi beyanı (Kartlar'daki "Biliyorum"): seriyi artırır ama
+   * kelimeyi Hata Defteri'nden mezun ettirmez.
+   */
+  selfReport?: boolean;
 }
 
 export interface AnswerResult {

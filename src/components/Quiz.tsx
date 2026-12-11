@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { RESCUE_STREAK, checkTypedAnswer, isDue, pickDistractors, shuffle } from "@/lib/learning";
+import { checkTypedAnswer, isDue, pickDistractors, shuffle } from "@/lib/learning";
 import { speak } from "@/lib/speech";
 import type { VocabularyWord } from "@/lib/types";
 import type { WordActions } from "./AppShell";
+import { LearningProgress } from "./LearningProgress";
 import { SpeakButtons } from "./SpeakButtons";
 import { Button, Card, EmptyState, SectionTitle, Segmented, cx, inputClass } from "./ui";
 
@@ -106,8 +107,8 @@ export function QuizSetup({ words, actions, onAdd }: { words: VocabularyWord[]; 
             value={direction}
             onChange={setDirection}
             options={[
-              { value: "en-tr", label: "🇬🇧 → 🇹🇷" },
-              { value: "tr-en", label: "🇹🇷 → 🇬🇧" },
+              { value: "en-tr", label: "İng → Tr" },
+              { value: "tr-en", label: "Tr → İng" },
               { value: "mixed", label: "🔀 Karışık" },
             ]}
           />
@@ -174,6 +175,8 @@ interface Feedback {
   graduated: boolean;
   mastered: boolean;
   streak: number | null;
+  /** Cevaptan sonra kelimenin güncel hali (ilerleme göstergesi için). */
+  updated: VocabularyWord | null;
 }
 
 interface ResultEntry {
@@ -216,7 +219,7 @@ export function QuizRunner({
   const answer = (given: string, verdict: Verdict, expected: string) => {
     if (!question || feedback) return;
     const correct = verdict !== "wrong";
-    setFeedback({ verdict, given, expected, graduated: false, mastered: false, streak: null });
+    setFeedback({ verdict, given, expected, graduated: false, mastered: false, streak: null, updated: null });
     setResults((r) => [...r, { word: question.word, correct }]);
     speak(question.word.english);
 
@@ -224,7 +227,13 @@ export function QuizRunner({
       if (!result) return;
       setFeedback((f) =>
         f && f.given === given
-          ? { ...f, graduated: result.graduated, mastered: result.mastered, streak: result.word.consecutive_correct }
+          ? {
+              ...f,
+              graduated: result.graduated,
+              mastered: result.mastered,
+              streak: result.word.consecutive_correct,
+              updated: result.word,
+            }
           : f,
       );
       if (result.graduated) setGraduates((g) => (g.includes(result.word.english) ? g : [...g, result.word.english]));
@@ -344,7 +353,7 @@ export function QuizRunner({
 
       <Card className={cx("text-center", rescue && "ring-rose-200")}>
         <p className="text-sm font-bold uppercase tracking-wide text-slate-400">
-          {question.direction === "en-tr" ? "🇬🇧 → 🇹🇷" : "🇹🇷 → 🇬🇧"} · {askText}
+          {askText}
         </p>
         <p
           className="my-4 wrap-break-word text-4xl font-extrabold text-slate-800 sm:text-5xl"
@@ -434,10 +443,10 @@ export function QuizRunner({
                 “{question.word.example_sentence}”
               </p>
             )}
-            {rescue && feedback.verdict !== "wrong" && feedback.streak !== null && !feedback.graduated && (
-              <p className="mt-2 text-sm font-bold">
-                Kurtarma ilerlemesi: {Math.min(feedback.streak, RESCUE_STREAK)} / {RESCUE_STREAK} ✅
-              </p>
+            {feedback.updated && !feedback.graduated && !feedback.mastered && (
+              <div className="mt-3">
+                <LearningProgress word={feedback.updated} />
+              </div>
             )}
             {feedback.graduated && (
               <p className="mt-2 rounded-xl bg-emerald-600 px-3 py-2 font-extrabold text-white">

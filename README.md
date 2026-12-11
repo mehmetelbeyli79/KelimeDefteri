@@ -17,11 +17,14 @@ Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Supabase · Groq / Ge
 
 | Olay | Sonuç |
 | --- | --- |
-| Doğru cevap | `consecutive_correct + 1`, bir sonraki tekrar 1 / 3 / 7 / 14 / 30 gün sonra |
+| Doğru cevap (sınav, boşluk doldurma) | `consecutive_correct + 1`, bir sonraki tekrar 1 / 3 / 7 / 14 / 30 gün sonra |
+| Kartlarda "Biliyorum" | `consecutive_correct + 1` (her kart bir turda bir kez sayılır) |
 | Yanlış cevap | `mistake_count + 1`, `consecutive_correct = 0`, durum `learning` |
-| Kurtarma sınavında `consecutive_correct >= 2` | `mistake_count = 0` (Hata Defteri'nden mezun) |
-| Hiç açık hatası yokken `consecutive_correct >= 3` | durum `mastered` |
+| Hata Defteri'ndeki kelime sınavda üst üste 2 kez doğru | `mistake_count = 0` (mezun). "Biliyorum" tek başına mezun ettirmez |
+| Hata Defteri'nde değilken `consecutive_correct >= 3` | durum `mastered` (🏆 Öğrenildi) |
 | Yazarak cevapta 1 harf fark (Levenshtein = 1) veya yalnızca Türkçe karakter farkı | doğru sayılır, "Çok yaklaştın!" uyarısı |
+
+Her kelimenin yanında bu ilerleme noktalarla (●●○) gösterilir.
 
 ## Klasör yapısı
 

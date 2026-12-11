@@ -1,8 +1,8 @@
 import type { AnswerInput, VocabularyWord, WordPatch, WordStatus } from "./types";
 
-/** Üst üste bu kadar doğru (ve hiç açık hata yoksa) kelime "Öğrenildi" olur. */
+/** Üst üste bu kadar doğru (ve Hata Defteri'nde değilse) kelime "Öğrenildi" olur. */
 export const MASTERY_STREAK = 3;
-/** Hata Defteri'nden mezun olmak için gereken ardışık doğru sayısı. */
+/** Hata Defteri'nden mezun olmak için gereken ardışık doğru sayısı (sınav / boşluk doldurma). */
 export const RESCUE_STREAK = 2;
 
 const MINUTE = 60 * 1000;
@@ -18,7 +18,7 @@ export interface AnswerOutcome {
 
 export function applyAnswer(
   word: Pick<VocabularyWord, "status" | "mistake_count" | "consecutive_correct">,
-  { correct, rescue = false }: AnswerInput,
+  { correct, selfReport = false }: AnswerInput,
   now: Date = new Date(),
 ): AnswerOutcome {
   if (!correct) {
@@ -35,7 +35,8 @@ export function applyAnswer(
   }
 
   const streak = word.consecutive_correct + 1;
-  const graduated = rescue && word.mistake_count > 0 && streak >= RESCUE_STREAK;
+  // Hata Defteri'ndeki kelime, gerçek bir soruyu üst üste 2 kez doğru bilince mezun olur.
+  const graduated = !selfReport && word.mistake_count > 0 && streak >= RESCUE_STREAK;
   const mistakes = graduated ? 0 : word.mistake_count;
   const status: WordStatus = mistakes === 0 && streak >= MASTERY_STREAK ? "mastered" : "learning";
   const interval = REVIEW_INTERVALS[Math.min(streak, REVIEW_INTERVALS.length - 1)];

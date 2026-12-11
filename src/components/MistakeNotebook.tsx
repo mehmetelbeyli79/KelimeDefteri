@@ -5,8 +5,9 @@ import { RESCUE_STREAK } from "@/lib/learning";
 import type { VocabularyWord } from "@/lib/types";
 import type { WordActions } from "./AppShell";
 import { QuizRunner, buildQuestions, type Question } from "./Quiz";
+import { LearningProgress } from "./LearningProgress";
 import { SpeakButtons } from "./SpeakButtons";
-import { Button, Card, EmptyState, cx } from "./ui";
+import { Button, Card, EmptyState } from "./ui";
 
 /**
  * Hata Defteri: mistake_count > 0 olan kelimeler.
@@ -52,8 +53,8 @@ export function MistakeNotebook({ words, actions }: { words: VocabularyWord[]; a
           <div>
             <h2 className="flex items-center gap-2 text-2xl font-extrabold text-rose-700">📕 Hata Defteri</h2>
             <p className="mt-1 text-slate-600">
-              <b>{mistakes.length}</b> kelime kurtarılmayı bekliyor. Her kelimeyi <b>üst üste {RESCUE_STREAK} kez</b> doğru
-              bil, defterden mezun olsun! 🎓
+              <b>{mistakes.length}</b> kelime kurtarılmayı bekliyor. Bir kelimeyi sınavda <b>üst üste {RESCUE_STREAK} kez</b>{" "}
+              doğru bil, defterden mezun olsun! 🎓
             </p>
           </div>
           <Button size="lg" variant="danger" onClick={start} className="shrink-0">
@@ -64,7 +65,6 @@ export function MistakeNotebook({ words, actions }: { words: VocabularyWord[]; a
 
       <ul className="grid gap-3 sm:grid-cols-2">
         {mistakes.map((word) => {
-          const progress = Math.min(word.consecutive_correct, RESCUE_STREAK);
           return (
             <li key={word.id} className="flex flex-col gap-2 rounded-3xl bg-white p-4 shadow-sm ring-1 ring-rose-100">
               <div className="flex items-start justify-between gap-2">
@@ -79,13 +79,8 @@ export function MistakeNotebook({ words, actions }: { words: VocabularyWord[]; a
               <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                 <span className="rounded-full bg-rose-100 px-3 py-1 text-rose-700">❌ {word.mistake_count} hata</span>
                 <span className="rounded-full bg-amber-100 px-3 py-1 text-amber-700">📘 {word.unit}</span>
-                <span className="ml-auto flex items-center gap-1" aria-label={`Mezuniyet ilerlemesi ${progress}/${RESCUE_STREAK}`}>
-                  {Array.from({ length: RESCUE_STREAK }, (_, i) => (
-                    <span
-                      key={i}
-                      className={cx("h-4 w-4 rounded-full", i < progress ? "bg-emerald-500" : "bg-slate-200")}
-                    />
-                  ))}
+                <span className="ml-auto">
+                  <LearningProgress word={word} showLabel={false} />
                 </span>
               </div>
             </li>

@@ -150,7 +150,7 @@ function FillInTheBlank({ words, actions }: { words: VocabularyWord[]; actions: 
         )}
         {item.masked.after}
       </p>
-      {item.word.example_translation && <p className="mt-3 text-slate-500">🇹🇷 {item.word.example_translation}</p>}
+      {item.word.example_translation && <p className="mt-3 text-slate-500">Türkçesi: {item.word.example_translation}</p>}
       <p className="mt-2 text-sm text-slate-400">İpucu: kelimenin Türkçesi “{item.word.turkish}”</p>
 
       <form onSubmit={check} className="mx-auto mt-5 flex max-w-md flex-col gap-3">

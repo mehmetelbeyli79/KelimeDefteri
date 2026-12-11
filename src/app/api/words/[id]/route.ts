@@ -29,7 +29,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 
   const answer = (body as { answer?: unknown }).answer;
   if (answer && typeof answer === "object") {
-    const { correct, rescue } = answer as { correct?: unknown; rescue?: unknown };
+    const { correct, rescue, selfReport } = answer as { correct?: unknown; rescue?: unknown; selfReport?: unknown };
     if (typeof correct !== "boolean") return jsonError(400, "answer.correct boolean olmalı.");
 
     const { data: current, error: readError } = await supabase
@@ -40,7 +40,11 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (readError) return dbError(readError);
     if (!current) return jsonError(404, "Kelime bulunamadı.");
 
-    const outcome = applyAnswer(current as VocabularyWord, { correct, rescue: rescue === true });
+    const outcome = applyAnswer(current as VocabularyWord, {
+      correct,
+      rescue: rescue === true,
+      selfReport: selfReport === true,
+    });
     const { data, error } = await supabase
       .from(WORDS_TABLE)
       .update(outcome.patch)
