@@ -14,6 +14,7 @@ import type {
 } from "@/lib/types";
 import { createRepository } from "@/lib/wordStore";
 import { Flashcards } from "./Flashcards";
+import { GrammarWorkshop } from "./grammar/GrammarWorkshop";
 import { ManualAddForm } from "./ManualAddForm";
 import { MistakeNotebook } from "./MistakeNotebook";
 import { QuizSetup } from "./Quiz";
@@ -33,7 +34,7 @@ export interface WordActions {
   importBackup(backup: unknown, mode: ImportMode): Promise<number>;
 }
 
-type TabId = "add" | "pool" | "cards" | "quiz" | "sentence" | "mistakes";
+type TabId = "add" | "pool" | "cards" | "quiz" | "sentence" | "grammar" | "mistakes";
 
 const TABS: Array<{ id: TabId; icon: string; label: string; short: string }> = [
   { id: "add", icon: "📷", label: "Ekle", short: "Ekle" },
@@ -41,6 +42,7 @@ const TABS: Array<{ id: TabId; icon: string; label: string; short: string }> = [
   { id: "cards", icon: "🃏", label: "Kartlar", short: "Kartlar" },
   { id: "quiz", icon: "🎯", label: "Sınav", short: "Sınav" },
   { id: "sentence", icon: "✍️", label: "Cümle", short: "Cümle" },
+  { id: "grammar", icon: "🧩", label: "Cümle & Soru Atölyesi", short: "Atölye" },
   { id: "mistakes", icon: "📕", label: "Hata Defteri", short: "Hatalar" },
 ];
 
@@ -126,7 +128,8 @@ export function AppShell({ status }: { status: AppStatus }) {
 
   const mistakeCount = useMemo(() => words.filter((w) => w.mistake_count > 0).length, [words]);
   /** Çalışma ekranlarında içerik öne çıksın: istatistik tek satır, uyarılar gizli. */
-  const practiceTab = tab === "cards" || tab === "quiz" || tab === "sentence" || tab === "mistakes";
+  const practiceTab =
+    tab === "cards" || tab === "quiz" || tab === "sentence" || tab === "grammar" || tab === "mistakes";
 
   const lock = () => {
     clearPin();
@@ -223,7 +226,7 @@ export function AppShell({ status }: { status: AppStatus }) {
         className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
         aria-label="Bölümler"
       >
-        <div className="mx-auto grid max-w-3xl grid-cols-6">
+        <div className="mx-auto grid max-w-3xl grid-cols-7">
           {TABS.map((t) => {
             const active = tab === t.id;
             const isMistakes = t.id === "mistakes";
@@ -237,7 +240,7 @@ export function AppShell({ status }: { status: AppStatus }) {
                 }}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "relative flex min-h-16 flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-colors",
+                  "relative flex min-h-16 flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors sm:text-xs",
                   active ? (isMistakes ? "text-rose-600" : "text-indigo-600") : "text-slate-500",
                 )}
               >
@@ -252,7 +255,7 @@ export function AppShell({ status }: { status: AppStatus }) {
                 </span>
                 {t.short}
                 {isMistakes && mistakeCount > 0 && (
-                  <span className="absolute right-2 top-1.5 min-w-5 rounded-full bg-rose-500 px-1 text-[10px] leading-5 text-white">
+                  <span className="absolute right-1 top-1.5 min-w-5 rounded-full bg-rose-500 px-1 text-[10px] leading-5 text-white">
                     {mistakeCount}
                   </span>
                 )}
@@ -287,6 +290,7 @@ export function AppShell({ status }: { status: AppStatus }) {
             {tab === "cards" && <Flashcards words={words} actions={actions} onAdd={() => setTab("add")} />}
             {tab === "quiz" && <QuizSetup words={words} actions={actions} onAdd={() => setTab("add")} />}
             {tab === "sentence" && <SentenceWorkshop words={words} actions={actions} onAdd={() => setTab("add")} />}
+            {tab === "grammar" && <GrammarWorkshop words={words} storage={status.storage} />}
             {tab === "mistakes" && <MistakeNotebook words={words} actions={actions} />}
           </>
         )}
